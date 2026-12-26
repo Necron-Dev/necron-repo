@@ -5,7 +5,7 @@ on:
     types: [publish-package]
 
 concurrency:
-  group: necron-repo-${{ github.event.client_payload.repo }}
+  group: necron-repo-${{ github.event.client_payload.repo || 'necron-core' }}
   cancel-in-progress: false
 
 jobs:
@@ -21,50 +21,78 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zstd
 
-      - name: Download exact Release asset from triggering repo
+      - name: Download Release asset(s) from triggering repo
         env:
           PAYLOAD_JSON: ${{ toJson(github.event.client_payload) }}
-          ASSET_READ_TOKEN: ${{ secrets.NECRON_SOURCE_READ_TOKEN }}
+          NECRON_REPO_READ_TOKEN: ${{ secrets.NECRON_REPO_READ_TOKEN || '' }}
         run: |
           set -euo pipefail
           mkdir -p incoming
           python3 - <<'PY'
-          import json, os, urllib.request
+          import json, os, urllib.error, urllib.request
 
           p = json.loads(os.environ["PAYLOAD_JSON"])
           source_repo = p["source_repo"]
           tag = p["tag"]
-          asset_name = p["asset_name"]
-          token = os.environ.get("ASSET_READ_TOKEN", "")
+          token = os.environ.get("NECRON_REPO_READ_TOKEN", "").strip()
 
-          headers = {
-              "Accept": "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28",
-              "User-Agent": "necron-repo-hub",
-          }
-          if token:
-              headers["Authorization"] = f"Bearer {token}"
+          # Collect all unique asset filenames from either batch artifacts[] or single asset_name
+          asset_names = []
+          artifacts = p.get("artifacts")
+          if isinstance(artifacts, list) and len(artifacts) > 0:
+              for idx, item in enumerate(artifacts):
+                  name = str(item.get("asset_name", "")).strip()
+                  if not name:
+                      raise SystemExit(f"artifacts[{idx}] missing asset_name")
+                  if name not in asset_names:
+                      asset_names.append(name)
+          else:
+              name = str(p.get("asset_name", "")).strip()
+              if not name:
+                  raise SystemExit("Payload must provide either artifacts[] or asset_name")
+              asset_names.append(name)
 
           def req(url, accept="application/vnd.github+json"):
-              h = dict(headers)
-              h["Accept"] = accept
-              return urllib.request.urlopen(urllib.request.Request(url, headers=h))
+              headers = {
+                  "Accept": accept,
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "necron-repo-hub",
+              }
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              return urllib.request.urlopen(urllib.request.Request(url, headers=headers))
 
-          with req(f"https://api.github.com/repos/{source_repo}/releases/tags/{tag}") as resp:
-              release = json.loads(resp.read().decode())
+          release_url = f"https://api.github.com/repos/{source_repo}/releases/tags/{tag}"
+          try:
+              with req(release_url) as resp:
+                  release = json.loads(resp.read().decode())
+          except urllib.error.HTTPError as ex:
+              if ex.code == 404:
+                  raise SystemExit(
+                      f"Release '{tag}' not found in '{source_repo}' (HTTP 404). "
+                      "Ensure the release is published (not draft) and NECRON_REPO_READ_TOKEN has Contents: Read-only access for private repos."
+                  )
+              raise
 
-          asset = next((a for a in release.get("assets", []) if a["name"] == asset_name), None)
-          if not asset:
-              raise SystemExit(f"Asset '{asset_name}' not found in {source_repo}@{tag}")
+          if release.get("draft"):
+              raise SystemExit(f"Release '{source_repo}@{tag}' is a draft; publish it before dispatching.")
 
-          out_path = os.path.join("incoming", asset_name)
-          with req(asset["url"], accept="application/octet-stream") as resp, open(out_path, "wb") as f:
-              while True:
-                  chunk = resp.read(1024 * 1024)
-                  if not chunk:
-                      break
-                  f.write(chunk)
-          print(f"Downloaded {out_path} ({os.path.getsize(out_path)} bytes)")
+          assets_by_name = {a["name"]: a for a in release.get("assets", [])}
+          for asset_name in asset_names:
+              if "/" in asset_name or "\\" in asset_name or ".." in asset_name:
+                  raise SystemExit(f"Unsafe asset_name rejected: '{asset_name}'")
+              asset = assets_by_name.get(asset_name)
+              if not asset:
+                  raise SystemExit(f"Asset '{asset_name}' not found in {source_repo}@{tag}. Available: {sorted(assets_by_name.keys())}")
+
+              out_path = os.path.join("incoming", asset_name)
+              with req(asset["url"], accept="application/octet-stream") as resp, open(out_path, "wb") as f:
+                  while True:
+                      chunk = resp.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      f.write(chunk)
+              print(f"Downloaded {out_path} ({os.path.getsize(out_path)} bytes)")
           PY
 
       - name: Import central Ed25519 GPG signing key
@@ -73,7 +101,7 @@ jobs:
         run: |
           printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
 
-      - name: Package, sign, and publish orphan snapshot to gh-pages
+      - name: Package, sign, and publish single orphan snapshot to gh-pages
         env:
           PAYLOAD_JSON: ${{ toJson(github.event.client_payload) }}
           GPG_KEY_ID: ${{ secrets.NECRON_GPG_KEY_ID }}
@@ -82,81 +110,129 @@ jobs:
           CUSTOM_DOMAIN: ${{ vars.NECRON_PAGES_CNAME || 'repo.nec.moe' }}
         run: |
           set -euo pipefail
-          REPO="$(python3 -c 'import json,os; print(json.loads(os.environ["PAYLOAD_JSON"])["repo"])')"
-          REQ_ARCH="$(python3 -c 'import json,os; print(json.loads(os.environ["PAYLOAD_JSON"])["arch"])')"
-          KEEP_OLD="$(python3 -c 'import json,os; print(json.loads(os.environ["PAYLOAD_JSON"]).get("keep_old", "2"))')"
-          FILE_DEST="$(python3 -c 'import json,os; print(json.loads(os.environ["PAYLOAD_JSON"]).get("file_dest", ""))')"
-          COMPRESS="$(python3 -c 'import json,os; print(json.loads(os.environ["PAYLOAD_JSON"]).get("compress", "zst"))')"
-          PKG_ARCH="$(python3 -c 'import json,os; p=json.loads(os.environ["PAYLOAD_JSON"]); print("any" if p["arch"]=="all" else p["arch"])')"
-
-          mapfile -t MAKEPKG_ARGS < <(python3 - <<'PY'
-          import json, os
-
-          p = json.loads(os.environ["PAYLOAD_JSON"])
-          ver = p["pkgver"].lstrip("v")
-          pkg_arch = "any" if p["arch"] == "all" else p["arch"]
-          asset_path = os.path.join("incoming", p["asset_name"])
-          file_dest = p.get("file_dest") or ""
-          compress = p.get("compress") or "zst"
-
-          args = [
-              "--name", p["pkgname"],
-              "--ver", ver,
-              "--rel", str(p.get("pkgrel") or "1"),
-              "--arch", pkg_arch,
-              "--compress", compress,
-              "--out-dir", "dist",
-              "--sign",
-          ]
-          if file_dest:
-              args += ["--file", f"{asset_path}:{file_dest.lstrip('/')}"]
-          else:
-              args += ["--module", asset_path]
-          if p.get("epoch"):
-              args += ["--epoch", str(p["epoch"])]
-          if p.get("desc"):
-              args += ["--desc", str(p["desc"])]
-          for flag, key in [
-              ("--depend", "depends"),
-              ("--optdepend", "optdepends"),
-              ("--conflict", "conflicts"),
-              ("--provide", "provides"),
-              ("--replaces", "replaces"),
-              ("--backup", "backups"),
-              ("--group", "groups"),
-          ]:
-              for item in p.get(key) or []:
-                  args += [flag, str(item)]
-          for a in args:
-              print(a)
-          PY
-          )
-
-          PKG_OUT="$(./tools/necron-makepkg.sh "${MAKEPKG_ARGS[@]}" | tail -n 1)"
-
-          if [[ "$REQ_ARCH" == "all" ]]; then
-            mapfile -t TARGET_ARCHES < <(grep -v '^[[:space:]]*\(#\|$\)' arches.txt)
-          else
-            TARGET_ARCHES=("$REQ_ARCH")
-          fi
-
-          GH_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           STAGE_DIR="$(mktemp -d)"
           trap 'rm -rf "$STAGE_DIR"' EXIT
 
+          GH_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           if git clone --depth 1 --branch gh-pages "$GH_URL" "$STAGE_DIR" >/dev/null 2>&1; then
             rm -rf "$STAGE_DIR/.git"
           fi
 
-          for target_arch in "${TARGET_ARCHES[@]}"; do
-            ./tools/necron-publish.sh \
-              --repo "$REPO" \
-              --arch "$target_arch" \
-              --local-only "$STAGE_DIR" \
-              --sign \
-              --keep-old "$KEEP_OLD" \
-              "$PKG_OUT"
-          done
+          STAGE_DIR="$STAGE_DIR" python3 - <<'PY'
+          import json, os, subprocess
+
+          p = json.loads(os.environ["PAYLOAD_JSON"])
+          stage_dir = os.environ["STAGE_DIR"]
+          repo = str(p["repo"]).strip()
+          if not repo:
+              raise SystemExit("Missing 'repo' in payload")
+
+          arches_txt = []
+          if os.path.isfile("arches.txt"):
+              with open("arches.txt", "r", encoding="utf-8") as f:
+                  for line in f:
+                      s = line.strip()
+                      if s and not s.startswith("#"):
+                          arches_txt.append(s)
+
+          raw_items = p.get("artifacts")
+          if isinstance(raw_items, list) and len(raw_items) > 0:
+              items = raw_items
+          else:
+              items = [{
+                  "arch": p["arch"],
+                  "asset_name": p["asset_name"],
+              }]
+
+          def merged(item, key, default=None):
+              return item[key] if key in item and item[key] not in (None, "") else p.get(key, default)
+
+          def as_list(val):
+              if not val:
+                  return []
+              if isinstance(val, list):
+                  return [str(x) for x in val if str(x).strip()]
+              return [str(val)]
+
+          os.makedirs("dist", exist_ok=True)
+          for idx, item in enumerate(items):
+              req_arch = str(merged(item, "arch", "")).strip()
+              asset_name = str(merged(item, "asset_name", "")).strip()
+              pkgname = str(merged(item, "pkgname", "")).strip()
+              pkgver = str(merged(item, "pkgver", "")).strip().lstrip("v")
+              pkgrel = str(merged(item, "pkgrel", "1")).strip() or "1"
+              epoch = str(merged(item, "epoch", "") or "").strip()
+              desc = str(merged(item, "desc", "") or "")
+              compress = (str(merged(item, "compress", "zst")).strip() or "zst").lower()
+              file_dest = str(merged(item, "file_dest", "") or "").strip().lstrip("/")
+              keep_old = str(merged(item, "keep_old", "2")).strip() or "2"
+
+              if not req_arch or not asset_name or not pkgname or not pkgver:
+                  raise SystemExit(f"Item {idx} missing required field(s): arch/asset_name/pkgname/pkgver")
+              if "-" in pkgver:
+                  raise SystemExit(f"Invalid Pacman pkgver '{pkgver}' (hyphens are forbidden; use pkgrel or dots)")
+              if compress not in ("zst", "gz"):
+                  raise SystemExit(f"Invalid compress '{compress}' for item {idx}")
+
+              pkg_arch = "any" if req_arch == "all" else req_arch
+              asset_path = os.path.join("incoming", asset_name)
+              if not os.path.isfile(asset_path):
+                  raise SystemExit(f"Downloaded asset missing: {asset_path}")
+
+              makepkg_cmd = [
+                  "./tools/necron-makepkg.sh",
+                  "--name", pkgname,
+                  "--ver", pkgver,
+                  "--rel", pkgrel,
+                  "--arch", pkg_arch,
+                  "--compress", compress,
+                  "--out-dir", "dist",
+                  "--sign",
+              ]
+              if file_dest:
+                  makepkg_cmd += ["--file", f"{asset_path}:{file_dest}"]
+              else:
+                  makepkg_cmd += ["--module", asset_path]
+              if epoch:
+                  makepkg_cmd += ["--epoch", epoch]
+              if desc:
+                  makepkg_cmd += ["--desc", desc]
+
+              for flag, key in [
+                  ("--depend", "depends"),
+                  ("--optdepend", "optdepends"),
+                  ("--conflict", "conflicts"),
+                  ("--provide", "provides"),
+                  ("--replaces", "replaces"),
+                  ("--backup", "backups"),
+                  ("--group", "groups"),
+              ]:
+                  for entry in as_list(merged(item, key, [])):
+                      makepkg_cmd += [flag, entry]
+
+              print(f":: Packing {pkgname} {pkgver}-{pkgrel} (pkg_arch={pkg_arch}, target={req_arch})")
+              res = subprocess.run(makepkg_cmd, check=True, stdout=subprocess.PIPE, text=True)
+              pkg_out = res.stdout.strip().splitlines()[-1]
+
+              if req_arch == "all":
+                  if not arches_txt:
+                      raise SystemExit("arch='all' requested but arches.txt is empty or missing")
+                  target_arches = arches_txt
+              else:
+                  target_arches = [req_arch]
+
+              for target_arch in target_arches:
+                  pub_cmd = [
+                      "./tools/necron-publish.sh",
+                      "--repo", repo,
+                      "--arch", target_arch,
+                      "--local-only", stage_dir,
+                      "--sign",
+                      "--keep-old", keep_old,
+                      pkg_out,
+                  ]
+                  subprocess.run(pub_cmd, check=True)
+          PY
 
           ./tools/necron-gen-index.sh --title "Necron Package Repository" "$STAGE_DIR"
           [[ -n "$CUSTOM_DOMAIN" ]] && printf '%s\n' "$CUSTOM_DOMAIN" > "$STAGE_DIR/CNAME"
@@ -167,5 +243,6 @@ jobs:
           git -C "$STAGE_DIR" config user.name "Necron Bot"
           git -C "$STAGE_DIR" config user.email "ci@nec.moe"
           git -C "$STAGE_DIR" add -A
-          git -C "$STAGE_DIR" commit -q -m "publish: ${REPO}/${REQ_ARCH} $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          SUMMARY="$(python3 -c 'import json,os; p=json.loads(os.environ["PAYLOAD_JSON"]); print(p["repo"] + "/" + p["pkgname"] + " " + str(p["pkgver"]) + "-" + str(p.get("pkgrel") or "1"))')"
+          git -C "$STAGE_DIR" commit -q -m "publish: ${SUMMARY} $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           git -C "$STAGE_DIR" push --force "$GH_URL" "HEAD:refs/heads/gh-pages"

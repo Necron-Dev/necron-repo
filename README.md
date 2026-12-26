@@ -30,9 +30,9 @@ Official Arch Linux **Pacman (`libalpm`) protocol-compatible** static package re
 ├── stub/
 │   ├── necron-bootstrap-stub.jar
 │   ├── necron-bootstrap-stub.jar.sig
-│   ├── necron-bootstrap-stub-0.1.0.jar
-│   ├── necron-bootstrap-stub-0.1.0.jar.sig
-│   └── necron-bootstrap-stub-0.1.0.jar.sha256
+│   ├── necron-bootstrap-stub-0.1.1.jar
+│   ├── necron-bootstrap-stub-0.1.1.jar.sig
+│   └── necron-bootstrap-stub-0.1.1.jar.sha256
 └── necron-core/
     └── <arch>/
         ├── necron-core.db (+ .tar.zst, .sig)
@@ -67,10 +67,15 @@ When `lastupdate` is unchanged, each tick performs only 1 tiny HTTP request and 
 
 Ready-to-use `systemd`, `nginx`, and `tunasync` templates are included under [`tools/examples/mirror/`](tools/examples/mirror/).
 
+## Product Repository Integration
+
+See [`INTERGRATE.MD`](INTERGRATE.MD) for the full agent-ready integration guide covering `NECRON_REPO_DISPATCH_TOKEN`, `NECRON_REPO_READ_TOKEN`, single-arch & batch multi-arch publishing via [`trigger-publish`](.github/actions/trigger-publish/action.yml), versioning rules, and verification checks.
+
 ## Client Installation
 
-Download `stub/necron-bootstrap-stub-0.1.0.jar` (or from [GitHub Releases](../../releases)) and place it into your Minecraft `mods/` folder.
+Download `stub/necron-bootstrap-stub.jar` (latest: `necron-bootstrap-stub-0.1.1.jar`, ~75 KiB, or from [GitHub Releases](../../releases)) and place it into your Minecraft `mods/` folder.
 
-- One single ~61 KiB stub supports **Forge 1.8.9**, **Ornithe 1.8.9**, and **Fabric 26.x**.
+- One single stub supports **Forge 1.8.9**, **Ornithe 1.8.9**, and **Fabric 26.x**.
+- Automatically respects OS system proxy settings (Windows Registry, macOS `scutil`, env vars, JVM flags) with direct fallback.
 - On first launch, the stub fetches, SHA-256 checks, and Ed25519-OpenPGP verifies your arch's `necron-bootstrap-core` package from the repository, then automatically runs `pacman -Syu`.
 - Double-click the stub JAR anytime to open the Necron Manager GUI (or run `java -jar necron-bootstrap-stub.jar --help` for Pacman CLI flags).

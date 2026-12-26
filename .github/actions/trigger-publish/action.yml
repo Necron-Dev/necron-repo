@@ -1,0 +1,190 @@
+name: Trigger Necron Repo Publish
+description: Send a lightweight repository_dispatch event (~1s) to the central Public Necron-Dev/necron-repo hub (single-arch or multi-arch batch).
+
+inputs:
+  target_repo:
+    description: 'Central Public repo hub (<owner>/<necron-repo>)'
+    required: false
+    default: 'Necron-Dev/necron-repo'
+  token:
+    description: 'GitHub token with permission to dispatch to target_repo (secrets.NECRON_REPO_DISPATCH_TOKEN)'
+    required: true
+  repo:
+    description: 'Pacman repository name (e.g. necron-core, necron-extra, or necron-testing)'
+    required: true
+  arch:
+    description: 'Target arch (<loader>-<mcver>, or "all" for arch=any across arches.txt). Required when artifacts_json is omitted.'
+    required: false
+    default: ''
+  pkgname:
+    description: 'Default Pacman package name (no arch suffix)'
+    required: true
+  pkgver:
+    description: 'Default upstream package version (no hyphens, without pkgrel)'
+    required: true
+  pkgrel:
+    description: 'Default package release number'
+    required: false
+    default: '1'
+  epoch:
+    description: 'Optional Pacman epoch integer'
+    required: false
+    default: ''
+  desc:
+    description: 'Default package description'
+    required: false
+    default: ''
+  tag:
+    description: 'Published (non-draft) GitHub Release tag containing the built artifact(s)'
+    required: true
+  asset_name:
+    description: 'Exact Release asset filename for single-artifact publish. Required when artifacts_json is omitted.'
+    required: false
+    default: ''
+  artifacts_json:
+    description: 'Optional JSON array of artifact objects ([{arch, asset_name, ...}]) for batch multi-arch publish in 1 dispatch'
+    required: false
+    default: ''
+  compress:
+    description: 'Archive compression format: zst (default) or gz'
+    required: false
+    default: 'zst'
+  file_dest:
+    description: 'Optional non-module sysroot destination path (e.g. config/necron/default.toml or share/...). Leave empty for modules/<asset_name>.'
+    required: false
+    default: ''
+  depends:
+    description: 'Comma-separated dependency constraints (e.g. necron-lib>=1.0.0)'
+    required: false
+    default: ''
+  optdepends:
+    description: 'Pipe-separated optdepends (e.g. "necron-hud: Extra HUD")'
+    required: false
+    default: ''
+  conflicts:
+    description: 'Comma-separated conflicts'
+    required: false
+    default: ''
+  provides:
+    description: 'Comma-separated provides'
+    required: false
+    default: ''
+  replaces:
+    description: 'Comma-separated replaces'
+    required: false
+    default: ''
+  backups:
+    description: 'Comma-separated backup relative paths'
+    required: false
+    default: ''
+  groups:
+    description: 'Comma-separated groups'
+    required: false
+    default: ''
+  keep_old:
+    description: 'Number of unreferenced old package versions to retain per repo/arch'
+    required: false
+    default: '2'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Dispatch publish-package event
+      shell: bash
+      env:
+        TARGET_REPO: ${{ inputs.target_repo }}
+        NECRON_REPO_DISPATCH_TOKEN: ${{ inputs.token }}
+        SOURCE_REPO: ${{ github.repository }}
+        IN_TAG: ${{ inputs.tag }}
+        IN_ASSET: ${{ inputs.asset_name }}
+        IN_ARTIFACTS_JSON: ${{ inputs.artifacts_json }}
+        IN_REPO: ${{ inputs.repo }}
+        IN_ARCH: ${{ inputs.arch }}
+        IN_NAME: ${{ inputs.pkgname }}
+        IN_VER: ${{ inputs.pkgver }}
+        IN_REL: ${{ inputs.pkgrel }}
+        IN_EPOCH: ${{ inputs.epoch }}
+        IN_DESC: ${{ inputs.desc }}
+        IN_COMPRESS: ${{ inputs.compress }}
+        IN_FILE_DEST: ${{ inputs.file_dest }}
+        IN_DEPENDS: ${{ inputs.depends }}
+        IN_OPTDEPENDS: ${{ inputs.optdepends }}
+        IN_CONFLICTS: ${{ inputs.conflicts }}
+        IN_PROVIDES: ${{ inputs.provides }}
+        IN_REPLACES: ${{ inputs.replaces }}
+        IN_BACKUPS: ${{ inputs.backups }}
+        IN_GROUPS: ${{ inputs.groups }}
+        IN_KEEP_OLD: ${{ inputs.keep_old }}
+      run: |
+        set -euo pipefail
+        PAYLOAD="$(python3 - <<'PY'
+        import json, os, sys
+
+        def split_csv(val, sep=","):
+            return [x.strip() for x in val.split(sep) if x.strip()]
+
+        artifacts_raw = os.environ.get("IN_ARTIFACTS_JSON", "").strip()
+        arch = os.environ.get("IN_ARCH", "").strip()
+        asset_name = os.environ.get("IN_ASSET", "").strip()
+        compress = (os.environ.get("IN_COMPRESS", "").strip() or "zst").lower()
+        if compress not in ("zst", "gz"):
+            raise SystemExit(f"Unsupported compress value '{compress}' (expected 'zst' or 'gz')")
+
+        payload = {
+            "source_repo": os.environ["SOURCE_REPO"],
+            "tag": os.environ["IN_TAG"],
+            "repo": os.environ["IN_REPO"],
+            "pkgname": os.environ["IN_NAME"],
+            "pkgver": os.environ["IN_VER"],
+            "pkgrel": os.environ["IN_REL"] or "1",
+            "epoch": os.environ["IN_EPOCH"],
+            "desc": os.environ["IN_DESC"],
+            "compress": compress,
+            "file_dest": os.environ.get("IN_FILE_DEST", "").strip(),
+            "depends": split_csv(os.environ["IN_DEPENDS"]),
+            "optdepends": split_csv(os.environ["IN_OPTDEPENDS"], "|"),
+            "conflicts": split_csv(os.environ["IN_CONFLICTS"]),
+            "provides": split_csv(os.environ["IN_PROVIDES"]),
+            "replaces": split_csv(os.environ["IN_REPLACES"]),
+            "backups": split_csv(os.environ["IN_BACKUPS"]),
+            "groups": split_csv(os.environ["IN_GROUPS"]),
+            "keep_old": os.environ["IN_KEEP_OLD"] or "2",
+        }
+
+        if artifacts_raw:
+            try:
+                artifacts = json.loads(artifacts_raw)
+            except json.JSONDecodeError as ex:
+                raise SystemExit(f"Invalid artifacts_json: {ex}")
+            if not isinstance(artifacts, list) or len(artifacts) == 0:
+                raise SystemExit("artifacts_json must be a non-empty JSON array")
+            for idx, item in enumerate(artifacts):
+                if not isinstance(item, dict):
+                    raise SystemExit(f"artifacts_json[{idx}] must be a JSON object")
+                if not str(item.get("arch", "")).strip():
+                    raise SystemExit(f"artifacts_json[{idx}] missing non-empty 'arch'")
+                if not str(item.get("asset_name", "")).strip():
+                    raise SystemExit(f"artifacts_json[{idx}] missing non-empty 'asset_name'")
+            payload["artifacts"] = artifacts
+        else:
+            if not arch or not asset_name:
+                raise SystemExit("Provide either artifacts_json OR both arch and asset_name")
+            payload["arch"] = arch
+            payload["asset_name"] = asset_name
+
+        print(json.dumps({"event_type": "publish-package", "client_payload": payload}))
+        PY
+        )"
+
+        curl -fsSL -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${NECRON_REPO_DISPATCH_TOKEN}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          "https://api.github.com/repos/${TARGET_REPO}/dispatches" \
+          -d "$PAYLOAD"
+
+        if [[ -n "${IN_ARTIFACTS_JSON:-}" ]]; then
+          echo "Dispatched batch publish-package to ${TARGET_REPO} for ${IN_NAME} ${IN_VER}-${IN_REL}"
+        else
+          echo "Dispatched publish-package to ${TARGET_REPO} for ${IN_NAME} ${IN_VER}-${IN_REL} (${IN_ARCH})"
+        fi
