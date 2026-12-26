@@ -1,0 +1,117 @@
+name: Necron Repo Control Plane
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Repository operation'
+        type: choice
+        required: true
+        options:
+          - reindex
+          - prune
+          - rollback
+      repo:
+        description: 'Target repo'
+        required: true
+        default: 'necron-core'
+      arch:
+        description: 'Target arch (or "all" for reindex/prune)'
+        required: true
+        default: 'all'
+      package_filename:
+        description: 'Specific .pkg.tar.* filename (for rollback)'
+        required: false
+      keep_old:
+        description: 'Number of older package versions to keep when pruning'
+        required: false
+        default: '2'
+
+concurrency:
+  group: necron-repo-${{ inputs.repo }}
+  cancel-in-progress: false
+
+jobs:
+  manage-repo:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install zstd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd
+
+      - name: Import central Ed25519 GPG signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.NECRON_GPG_PRIVATE_KEY }}
+        run: |
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+
+      - name: Execute repository action on gh-pages
+        env:
+          GPG_KEY_ID: ${{ secrets.NECRON_GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.NECRON_GPG_PASSPHRASE || '' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CUSTOM_DOMAIN: ${{ vars.NECRON_PAGES_CNAME || 'repo.nec.moe' }}
+        run: |
+          set -euo pipefail
+          REPO="${{ inputs.repo }}"
+          ARCH="${{ inputs.arch }}"
+          ACTION="${{ inputs.action }}"
+          GH_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
+
+          git clone --depth 1 --branch gh-pages "$GH_URL" "$STAGE_DIR"
+          rm -rf "$STAGE_DIR/.git"
+
+          if [[ "$ARCH" == "all" ]]; then
+            mapfile -t TARGET_ARCHES < <(grep -v '^[[:space:]]*\(#\|$\)' arches.txt)
+          else
+            TARGET_ARCHES=("$ARCH")
+          fi
+
+          case "$ACTION" in
+            reindex)
+              echo "Re-indexing catalog.json, index.html, files.sha256, and lastupdate..."
+              ;;
+            prune)
+              for a in "${TARGET_ARCHES[@]}"; do
+                dir="$STAGE_DIR/$REPO/$a"
+                [[ -d "$dir" ]] || continue
+                shopt -s nullglob
+                pkgs=("$dir"/*.pkg.tar.*)
+                filtered=()
+                for f in "${pkgs[@]}"; do
+                  [[ "$f" == *.sig ]] || filtered+=("$f")
+                done
+                if [[ ${#filtered[@]} -gt 0 ]]; then
+                  ./tools/necron-publish.sh --repo "$REPO" --arch "$a" --keep-old "${{ inputs.keep_old }}" --local-only "$STAGE_DIR" --sign "${filtered[@]}"
+                fi
+              done
+              ;;
+            rollback)
+              PKG_FILE="${{ inputs.package_filename }}"
+              [[ -n "$PKG_FILE" ]] || { echo "Missing package_filename" >&2; exit 1; }
+              for a in "${TARGET_ARCHES[@]}"; do
+                target_pkg="$STAGE_DIR/$REPO/$a/$PKG_FILE"
+                [[ -f "$target_pkg" ]] || { echo "Not found: $target_pkg" >&2; exit 1; }
+                ./tools/necron-publish.sh --repo "$REPO" --arch "$a" --local-only "$STAGE_DIR" --sign "$target_pkg"
+              done
+              ;;
+          esac
+
+          ./tools/necron-gen-index.sh --title "Necron Package Repository" "$STAGE_DIR"
+          [[ -n "$CUSTOM_DOMAIN" ]] && printf '%s\n' "$CUSTOM_DOMAIN" > "$STAGE_DIR/CNAME"
+          ./tools/necron-gen-manifest.sh --nojekyll "$STAGE_DIR"
+
+          git init -q "$STAGE_DIR"
+          git -C "$STAGE_DIR" checkout -q -b gh-pages
+          git -C "$STAGE_DIR" config user.name "Necron Bot"
+          git -C "$STAGE_DIR" config user.email "ci@nec.moe"
+          git -C "$STAGE_DIR" add -A
+          git -C "$STAGE_DIR" commit -q -m "manage(${ACTION}): ${REPO}/${ARCH} $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git -C "$STAGE_DIR" push --force "$GH_URL" "HEAD:refs/heads/gh-pages"

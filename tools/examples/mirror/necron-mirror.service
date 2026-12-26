@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync Necron Pacman mirror from upstream files.sha256
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/necron-mirror-sync.sh --upstream https://<org>.github.io/necron-repo --dest /srv/www/necron-repo --delete --quiet
+Nice=10
+IOSchedulingClass=idle
