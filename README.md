@@ -30,9 +30,9 @@ Official Arch Linux **Pacman (`libalpm`) protocol-compatible** static package re
 ├── stub/
 │   ├── necron-bootstrap-stub.jar
 │   ├── necron-bootstrap-stub.jar.sig
-│   ├── necron-bootstrap-stub-0.1.1.jar
-│   ├── necron-bootstrap-stub-0.1.1.jar.sig
-│   └── necron-bootstrap-stub-0.1.1.jar.sha256
+│   ├── necron-bootstrap-stub-0.1.2.jar
+│   ├── necron-bootstrap-stub-0.1.2.jar.sig
+│   └── necron-bootstrap-stub-0.1.2.jar.sha256
 └── necron-core/
     └── <arch>/
         ├── necron-core.db (+ .tar.zst, .sig)
@@ -73,7 +73,7 @@ See [`INTERGRATE.MD`](INTERGRATE.MD) for the full agent-ready integration guide 
 
 ## Client Installation
 
-Download `stub/necron-bootstrap-stub.jar` (latest: `necron-bootstrap-stub-0.1.1.jar`, ~75 KiB, or from [GitHub Releases](../../releases)) and place it into your Minecraft `mods/` folder.
+Download `stub/necron-bootstrap-stub.jar` (latest: `necron-bootstrap-stub-0.1.2.jar`, ~75 KiB, or from [GitHub Releases](../../releases)) and place it into your Minecraft `mods/` folder.
 
 - One single stub supports **Forge 1.8.9**, **Ornithe 1.8.9**, and **Fabric 26.x**.
 - Automatically respects OS system proxy settings (Windows Registry, macOS `scutil`, env vars, JVM flags) with direct fallback.

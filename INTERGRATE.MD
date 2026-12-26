@@ -63,13 +63,21 @@ This document is written for **AI coding agents and maintainers** integrating an
 
 ### Loader-Specific Requirements
 1. **Fabric (`fabric-26.1.2`, `fabric-26.2`, `fabric-26.3`, `fabric-26.4.1`) & Ornithe (`ornithe-1.8.9`)**:
-   - Keep standard `fabric.mod.json` inside the JAR with `mixins`, `entrypoints.main`, and/or `entrypoints.client`.
+   - Keep standard `fabric.mod.json` inside the JAR with `mixins`, `entrypoints.preLaunch`, `entrypoints.main`, and/or `entrypoints.client`.
    - `necron-bootstrap` automatically detects Ornithe via `osl-core` / `ornithe-*` mod IDs (or `net.ornithemc.osl.*` classes) and routes it to arch `ornithe-1.8.9`.
-   - During `preLaunch`, JARs are added to `KnotClassLoader` and Mixin configs are registered; during `client`, `entrypoints.main` / `entrypoints.client` (and optional `Necron-Entrypoints`) are invoked in topological dependency order.
+   - **Jar-in-Jar is supported natively** (`necron-bootstrap-core >= 0.1.3`): standard Loom `include(...)` / `"jars": [{"file": "META-INF/jars/x.jar"}]` entries are extracted recursively (max depth 4, max 256 JARs) into a content-addressed cache `<profile>/<arch>/jij-cache/<outer-sha256>/`, guarded by path-sandbox and size limits. Nested JARs are put on the classpath **before** the JAR that bundles them; duplicate mod IDs keep the highest version (top-level modules always win); nested mods already loaded by the host Fabric loader (e.g. Fabric API modules) are skipped. No flattening/shading needed.
+   - Load order during Fabric `preLaunch`: (1) every module + nested JAR is added to `KnotClassLoader`, (2) every Mixin config is registered, (3) **`entrypoints.preLaunch` (`PreLaunchEntrypoint`) are invoked natively** in dependency-topological order (plain class names only; `Class::member` references are skipped with a warning). During `client`, `entrypoints.main` / `entrypoints.client` (and optional `Necron-Entrypoints`) are invoked in the same order.
    - Note: OneClient runs `ornithe-1.8.9` and Fabric 26.x on Java 25, while non-OneClient 1.8.9 instances may use Java 8.
 2. **Forge 1.8.9 (`fml-1.8.9`)**:
    - **STRICT Java 8 bytecode (`major version <= 52`).** `necron-makepkg.sh` rejects any `.class` > major 52 inside `modules/*.jar` for `fml-*` and `any` arches.
-   - Include standard FML `@Mod` metadata; if the mod uses Mixin or custom init hooks, declare `MixinConfigs` and/or `Necron-Entrypoints` (implementing `dev.necron.bootstrap.module.NecronModuleEntrypoint`) in `META-INF/MANIFEST.MF`.
+   - Include standard FML `@Mod` metadata; optional `MixinConfigs` and/or `Necron-Entrypoints` (implementing `dev.necron.bootstrap.module.NecronModuleEntrypoint`) in `META-INF/MANIFEST.MF`.
+   - **`FMLCorePlugin` coremods are loaded natively** (`necron-bootstrap-core >= 0.1.3`), mirroring FML `CoreModManager` semantics — works on plain Forge 1.8.9 even without Mixin:
+     1. After all module URLs are on `LaunchClassLoader`, the `IFMLLoadingPlugin` class is loaded.
+     2. `@TransformerExclusions` are applied first (prevents `ClassCircularityError`).
+     3. `injectData` receives `mcLocation`, `coremodList`, `runtimeDeobfuscationEnabled`, `coremodLocation`.
+     4. `getASMTransformerClass()` transformers are registered. **`@SortingIndex <= 1000` registers immediately (pre-deobfuscation, notch names); `@SortingIndex > 1000` and `getAccessTransformerClass()` are deferred to a late tweaker that runs after `FMLDeobfTweaker` (MCP/SRG names)** — same as FML. Late deferral requires `necron-bootstrap-stub >= 0.1.2` (older stubs fall back to immediate registration with a warning).
+     5. `getSetupClass()` (`IFMLCallHook`) runs with `runtimeDeobfuscationEnabled`, `mcLocation`, `classLoader`, `coremodLocation`, `deobfuscationFileName`.
+   - Keep `FMLCorePluginContainsFMLMod: true` when the coremod JAR also contains an `@Mod`.
 3. **Migrating Products with Legacy In-Mod Self-Updaters**:
    - Do **not** let a mod overwrite its own JAR inside `mods/` when managed by Necron Bootstrap.
    - When integrating an existing product (e.g. Nexus / Vela / Common), disable the legacy JAR self-updater when loaded from Necron sysroot (or ship a build flag) so Pacman `-Syu` is the single source of truth.
