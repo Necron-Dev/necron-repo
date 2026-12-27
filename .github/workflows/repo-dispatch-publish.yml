@@ -77,7 +77,17 @@ jobs:
           if release.get("draft"):
               raise SystemExit(f"Release '{source_repo}@{tag}' is a draft; publish it before dispatching.")
 
-          assets_by_name = {a["name"]: a for a in release.get("assets", [])}
+          # The inline release.assets list is capped; page through /releases/{id}/assets instead.
+          assets_by_name = {}
+          page = 1
+          while True:
+              with req(f"https://api.github.com/repos/{source_repo}/releases/{release['id']}/assets?per_page=100&page={page}") as resp:
+                  batch = json.loads(resp.read().decode())
+              for a in batch:
+                  assets_by_name[a["name"]] = a
+              if len(batch) < 100:
+                  break
+              page += 1
           for asset_name in asset_names:
               if "/" in asset_name or "\\" in asset_name or ".." in asset_name:
                   raise SystemExit(f"Unsafe asset_name rejected: '{asset_name}'")
@@ -144,8 +154,15 @@ jobs:
                   "asset_name": p["asset_name"],
               }]
 
+          # Lookup order: per-artifact override -> nested "defaults" (current trigger-publish format)
+          # -> legacy flat top-level field -> fallback. Keeps old flat payloads working.
+          defaults = p.get("defaults") if isinstance(p.get("defaults"), dict) else {}
+
           def merged(item, key, default=None):
-              return item[key] if key in item and item[key] not in (None, "") else p.get(key, default)
+              for src in (item, defaults, p):
+                  if key in src and src[key] not in (None, ""):
+                      return src[key]
+              return default
 
           def as_list(val):
               if not val:
@@ -243,6 +260,6 @@ jobs:
           git -C "$STAGE_DIR" config user.name "Necron Bot"
           git -C "$STAGE_DIR" config user.email "ci@nec.moe"
           git -C "$STAGE_DIR" add -A
-          SUMMARY="$(python3 -c 'import json,os; p=json.loads(os.environ["PAYLOAD_JSON"]); print(p["repo"] + "/" + p["pkgname"] + " " + str(p["pkgver"]) + "-" + str(p.get("pkgrel") or "1"))')"
+          SUMMARY="$(python3 -c 'import json,os; p=json.loads(os.environ["PAYLOAD_JSON"]); print(p["repo"] + "/" + p["pkgname"] + " " + str(p["pkgver"]) + "-" + str(p.get("pkgrel") or (p.get("defaults") or {}).get("pkgrel") or "1"))')"
           git -C "$STAGE_DIR" commit -q -m "publish: ${SUMMARY} $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           git -C "$STAGE_DIR" push --force "$GH_URL" "HEAD:refs/heads/gh-pages"

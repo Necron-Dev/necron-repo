@@ -117,39 +117,23 @@ runs:
         IN_KEEP_OLD: ${{ inputs.keep_old }}
       run: |
         set -euo pipefail
-        PAYLOAD="$(python3 - <<'PY'
-        import json, os, sys
+        python3 - <<'PY'
+        import json, os, sys, urllib.error, urllib.request
+
+        # GitHub rejects repository_dispatch with HTTP 422 when client_payload has > 10 top-level keys.
+        # Keep the top level fixed (7 keys) and nest every optional field under "defaults".
+        MAX_TOP_LEVEL_KEYS = 10
 
         def split_csv(val, sep=","):
-            return [x.strip() for x in val.split(sep) if x.strip()]
+            return [x.strip() for x in (val or "").split(sep) if x.strip()]
 
-        artifacts_raw = os.environ.get("IN_ARTIFACTS_JSON", "").strip()
-        arch = os.environ.get("IN_ARCH", "").strip()
-        asset_name = os.environ.get("IN_ASSET", "").strip()
-        compress = (os.environ.get("IN_COMPRESS", "").strip() or "zst").lower()
+        env = os.environ
+        artifacts_raw = env.get("IN_ARTIFACTS_JSON", "").strip()
+        arch = env.get("IN_ARCH", "").strip()
+        asset_name = env.get("IN_ASSET", "").strip()
+        compress = (env.get("IN_COMPRESS", "").strip() or "zst").lower()
         if compress not in ("zst", "gz"):
             raise SystemExit(f"Unsupported compress value '{compress}' (expected 'zst' or 'gz')")
-
-        payload = {
-            "source_repo": os.environ["SOURCE_REPO"],
-            "tag": os.environ["IN_TAG"],
-            "repo": os.environ["IN_REPO"],
-            "pkgname": os.environ["IN_NAME"],
-            "pkgver": os.environ["IN_VER"],
-            "pkgrel": os.environ["IN_REL"] or "1",
-            "epoch": os.environ["IN_EPOCH"],
-            "desc": os.environ["IN_DESC"],
-            "compress": compress,
-            "file_dest": os.environ.get("IN_FILE_DEST", "").strip(),
-            "depends": split_csv(os.environ["IN_DEPENDS"]),
-            "optdepends": split_csv(os.environ["IN_OPTDEPENDS"], "|"),
-            "conflicts": split_csv(os.environ["IN_CONFLICTS"]),
-            "provides": split_csv(os.environ["IN_PROVIDES"]),
-            "replaces": split_csv(os.environ["IN_REPLACES"]),
-            "backups": split_csv(os.environ["IN_BACKUPS"]),
-            "groups": split_csv(os.environ["IN_GROUPS"]),
-            "keep_old": os.environ["IN_KEEP_OLD"] or "2",
-        }
 
         if artifacts_raw:
             try:
@@ -165,26 +149,66 @@ runs:
                     raise SystemExit(f"artifacts_json[{idx}] missing non-empty 'arch'")
                 if not str(item.get("asset_name", "")).strip():
                     raise SystemExit(f"artifacts_json[{idx}] missing non-empty 'asset_name'")
-            payload["artifacts"] = artifacts
         else:
             if not arch or not asset_name:
                 raise SystemExit("Provide either artifacts_json OR both arch and asset_name")
-            payload["arch"] = arch
-            payload["asset_name"] = asset_name
+            # Single-artifact mode is normalized to a 1-element artifacts array.
+            artifacts = [{"arch": arch, "asset_name": asset_name}]
 
-        print(json.dumps({"event_type": "publish-package", "client_payload": payload}))
+        defaults = {
+            "pkgrel": env.get("IN_REL", "") or "1",
+            "epoch": env.get("IN_EPOCH", ""),
+            "desc": env.get("IN_DESC", ""),
+            "compress": compress,
+            "file_dest": env.get("IN_FILE_DEST", "").strip(),
+            "depends": split_csv(env.get("IN_DEPENDS")),
+            "optdepends": split_csv(env.get("IN_OPTDEPENDS"), "|"),
+            "conflicts": split_csv(env.get("IN_CONFLICTS")),
+            "provides": split_csv(env.get("IN_PROVIDES")),
+            "replaces": split_csv(env.get("IN_REPLACES")),
+            "backups": split_csv(env.get("IN_BACKUPS")),
+            "groups": split_csv(env.get("IN_GROUPS")),
+            "keep_old": env.get("IN_KEEP_OLD", "") or "2",
+        }
+        # Drop empty values to keep the payload small; the receiver falls back to its own defaults.
+        defaults = {k: v for k, v in defaults.items() if v not in ("", [], None)}
+
+        payload = {
+            "source_repo": env["SOURCE_REPO"],
+            "tag": env["IN_TAG"],
+            "repo": env["IN_REPO"],
+            "pkgname": env["IN_NAME"],
+            "pkgver": env["IN_VER"],
+            "defaults": defaults,
+            "artifacts": artifacts,
+        }
+        assert len(payload) <= MAX_TOP_LEVEL_KEYS, f"client_payload has {len(payload)} top-level keys (max {MAX_TOP_LEVEL_KEYS})"
+
+        body = json.dumps({"event_type": "publish-package", "client_payload": payload}).encode()
+        target = env["TARGET_REPO"]
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{target}/dispatches",
+            data=body,
+            method="POST",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {env['NECRON_REPO_DISPATCH_TOKEN']}",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "Content-Type": "application/json",
+                "User-Agent": "necron-trigger-publish",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req) as resp:
+                status = resp.status
+        except urllib.error.HTTPError as ex:
+            # Print GitHub's error body (e.g. which property is invalid or which permission is missing).
+            detail = ex.read().decode("utf-8", "replace")
+            print(f"::error::repository_dispatch to {target} failed: HTTP {ex.code} {ex.reason}", file=sys.stderr)
+            print(detail, file=sys.stderr)
+            sys.exit(1)
+
+        arches = ", ".join(str(a["arch"]) for a in artifacts)
+        print(f"Dispatched publish-package (HTTP {status}) to {target} for "
+              f"{payload['pkgname']} {payload['pkgver']}-{defaults.get('pkgrel', '1')} [{arches}]")
         PY
-        )"
-
-        curl -fsSL -X POST \
-          -H "Accept: application/vnd.github+json" \
-          -H "Authorization: Bearer ${NECRON_REPO_DISPATCH_TOKEN}" \
-          -H "X-GitHub-Api-Version: 2022-11-28" \
-          "https://api.github.com/repos/${TARGET_REPO}/dispatches" \
-          -d "$PAYLOAD"
-
-        if [[ -n "${IN_ARTIFACTS_JSON:-}" ]]; then
-          echo "Dispatched batch publish-package to ${TARGET_REPO} for ${IN_NAME} ${IN_VER}-${IN_REL}"
-        else
-          echo "Dispatched publish-package to ${TARGET_REPO} for ${IN_NAME} ${IN_VER}-${IN_REL} (${IN_ARCH})"
-        fi

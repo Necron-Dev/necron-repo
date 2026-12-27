@@ -199,10 +199,13 @@ Recommended whenever a product compiles multiple MC versions on the same release
 
 ### Recipe 3: Raw `repository_dispatch` API Payload (`curl`)
 
+> [!IMPORTANT]
+> GitHub rejects `POST /repos/{owner}/{repo}/dispatches` with **HTTP 422** when `client_payload` has **more than 10 top-level keys**. Never flatten optional fields at the top level: put them in the nested `defaults` object. The payload below always has exactly **7** top-level keys no matter how many optional fields you use. The reusable `trigger-publish` action (Recipes 1–2) builds this shape automatically and asserts `len(client_payload) <= 10`.
+
 If not using the reusable action, send:
 
 ```bash
-curl -fsSL -X POST \
+curl --fail-with-body -sSL -X POST \
   -H "Accept: application/vnd.github+json" \
   -H "Authorization: Bearer ${NECRON_REPO_DISPATCH_TOKEN}" \
   -H "X-GitHub-Api-Version: 2022-11-28" \
@@ -215,19 +218,16 @@ curl -fsSL -X POST \
       "repo": "necron-core",
       "pkgname": "my-mod",
       "pkgver": "1.2.0",
-      "pkgrel": "1",
-      "epoch": "",
-      "desc": "My Necron module",
-      "compress": "zst",
-      "file_dest": "",
-      "depends": ["necron-common>=0.3.0"],
-      "optdepends": ["necron-hud: Optional HUD integration"],
-      "conflicts": [],
-      "provides": [],
-      "replaces": [],
-      "backups": ["config/my-mod.toml"],
-      "groups": ["necron"],
-      "keep_old": "2",
+      "defaults": {
+        "pkgrel": "1",
+        "desc": "My Necron module",
+        "compress": "zst",
+        "depends": ["necron-common>=0.3.0"],
+        "optdepends": ["necron-hud: Optional HUD integration"],
+        "backups": ["config/my-mod.toml"],
+        "groups": ["necron"],
+        "keep_old": "2"
+      },
       "artifacts": [
         {"arch": "fml-1.8.9", "asset_name": "my-mod-1.2.0-fml-1.8.9.jar"},
         {"arch": "fabric-26.4.1", "asset_name": "my-mod-1.2.0-fabric-26.4.1.jar"}
@@ -236,31 +236,44 @@ curl -fsSL -X POST \
   }'
 ```
 
-*(For single-artifact dispatches, omit `artifacts` and pass top-level `"arch"` and `"asset_name"`.)*
+- Use `--fail-with-body` (curl ≥ 7.76), **not** `-f`: `-f` discards GitHub's error JSON, so a 422/403 only shows `curl: (22)` without saying which property or permission is wrong.
+- Single artifact: still send `artifacts` with one element, e.g. `[{"arch": "fabric-26.4.1", "asset_name": "my-mod-1.2.0-fabric-26.4.1.jar"}]`.
+- Omit any `defaults` field you don't need (empty values fall back to the defaults in the table below).
+- Legacy flat payloads (optional fields at the top level, or top-level `arch` + `asset_name`) are still accepted by the hub, but only while they stay within 10 top-level keys.
 
 ### Complete `client_payload` Field Reference
 
-| Field | Required | Default | Notes |
-| :--- | :---: | :---: | :--- |
-| `source_repo` | Yes | — | `<owner>/<repo>` holding the GitHub Release |
-| `tag` | Yes | — | Published (non-draft) GitHub Release tag |
-| `repo` | Yes | — | Target Pacman channel (`necron-core`, `necron-extra`, `necron-testing`) |
-| `pkgname` | Yes | — | Consistent package name across all MC versions |
-| `pkgver` | Yes | — | Upstream version, **no hyphens** and no leading `v` |
-| `pkgrel` | No | `"1"` | Packaging revision integer |
-| `epoch` | No | `""` | Optional Pacman epoch integer |
-| `arch` | Single mode | — | Exact arch from `arches.txt`, or `"all"` (builds `arch=any` for every arch) |
-| `asset_name` | Single mode | — | Exact filename attached to the GitHub Release |
-| `artifacts` | Batch mode | — | Non-empty array of `{arch, asset_name, ...}` overriding top-level defaults |
-| `compress` | No | `"zst"` | `"zst"` or `"gz"` |
-| `file_dest` | No | `""` | Sysroot target path (e.g. `config/foo.toml`); empty places JAR into `modules/<asset_name>` |
-| `desc` | No | `""` | Short description shown in Manager GUI & `index.html` |
-| `depends` | No | `[]` | Array of Pacman depend specs |
-| `optdepends` | No | `[]` | Array of `"pkg: reason"` strings |
-| `conflicts` / `provides` / `replaces` | No | `[]` | Standard Pacman arrays |
-| `backups` | No | `[]` | Relative paths without leading `/` protected with `.pacnew`/`.pacsave` |
-| `groups` | No | `[]` | Package groups (e.g. `["necron"]`) |
-| `keep_old` | No | `"2"` | Unreferenced old versions kept per `<repo>/<arch>` |
+**Top level (max 10 keys; the current format uses 7):**
+
+| Field | Required | Notes |
+| :--- | :---: | :--- |
+| `source_repo` | Yes | `<owner>/<repo>` holding the GitHub Release |
+| `tag` | Yes | Published (non-draft) GitHub Release tag |
+| `repo` | Yes | Target Pacman channel (`necron-core`, `necron-extra`, `necron-testing`) |
+| `pkgname` | Yes | Consistent package name across all MC versions |
+| `pkgver` | Yes | Upstream version, **no hyphens** and no leading `v` |
+| `defaults` | No | Object holding the optional fields below; applies to every artifact |
+| `artifacts` | Yes | Non-empty array of `{arch, asset_name, ...}` (one element for single-arch) |
+
+**`artifacts[]` items:** `arch` (exact arch from `arches.txt`, or `"all"` to build `arch=any` for every arch) and `asset_name` (exact Release asset filename) are required. An item may also override `pkgname`, `pkgver`, or any `defaults` field.
+
+**`defaults` fields** (lookup order for each artifact: item → `defaults` → legacy top-level field → default):
+
+| Field | Default | Notes |
+| :--- | :---: | :--- |
+| `pkgrel` | `"1"` | Packaging revision integer |
+| `epoch` | `""` | Optional Pacman epoch integer |
+| `desc` | `""` | Short description shown in Manager GUI & `index.html` |
+| `compress` | `"zst"` | `"zst"` or `"gz"` |
+| `file_dest` | `""` | Sysroot target path (e.g. `config/foo.toml`); empty places JAR into `modules/<asset_name>` |
+| `depends` | `[]` | Array of Pacman depend specs |
+| `optdepends` | `[]` | Array of `"pkg: reason"` strings |
+| `conflicts` / `provides` / `replaces` | `[]` | Standard Pacman arrays |
+| `backups` | `[]` | Relative paths without leading `/` protected with `.pacnew`/`.pacsave` |
+| `groups` | `[]` | Package groups (e.g. `["necron"]`) |
+| `keep_old` | `"2"` | Unreferenced old versions kept per `<repo>/<arch>` |
+
+> The hub lists Release assets via `/releases/{id}/assets?per_page=100` with pagination, so releases with more than 30 assets are fine.
 
 ---
 
@@ -292,6 +305,7 @@ After wiring a product repository and running a release tag:
 
 | Symptom | Cause | Fix |
 | :--- | :--- | :--- |
+| Dispatch returns `422` (`client_payload` ... too many properties / `No more than 10 properties`) | More than 10 top-level keys in `client_payload` (old flat format, or an outdated copy of `trigger-publish`) | Use `trigger-publish@main` or nest optional fields under `defaults` and always send `artifacts` (see Recipe 3) |
 | Dispatch returns `403` / `404` | Missing/expired `NECRON_REPO_DISPATCH_TOKEN` or missing `Contents: Read and write` on `Necron-Dev/necron-repo` | Recreate Fine-grained PAT with `Contents: Read and write` scoped to `Necron-Dev/necron-repo` |
 | Hub fails with `Release '<tag>' not found (HTTP 404)` | Release is still Draft, wrong tag name, or `NECRON_REPO_READ_TOKEN` lacks `Contents: Read-only` on the private product repo | Call `gh release edit "$TAG" --draft=false` and add the product repo to `NECRON_REPO_READ_TOKEN` |
 | Hub fails with `Asset '...' not found` | Filename mismatch between uploaded Release asset and `asset_name` | Print `gh release view "$TAG" --json assets` and match exact filename |
