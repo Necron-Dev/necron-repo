@@ -83,6 +83,7 @@ parse_desc_to_json_obj() {
         else if (sec == "SHA256SUM") sha256 = $0
         else if (sec == "BUILDDATE") builddate = $0 + 0
         else if (sec == "DEPENDS") deps[++dep_n] = $0
+        else if (sec == "CONFLICTS") confs[++conf_n] = $0
         else if (sec == "GROUPS") groups[++grp_n] = $0
         else if (sec == "PROVIDES") provs[++prov_n] = $0
     }
@@ -93,6 +94,10 @@ parse_desc_to_json_obj() {
             jesc(desc), jesc(filename), csize, isize, jesc(sha256), builddate
         for (i = 1; i <= dep_n; i++) {
             printf "%s\"%s\"", (i > 1 ? "," : ""), jesc(deps[i])
+        }
+        printf "],\"conflicts\":["
+        for (i = 1; i <= conf_n; i++) {
+            printf "%s\"%s\"", (i > 1 ? "," : ""), jesc(confs[i])
         }
         printf "],\"groups\":["
         for (i = 1; i <= grp_n; i++) {

@@ -99,6 +99,7 @@ This document is written for **AI coding agents and maintainers** integrating an
 - **Dependencies:**
   - Depend on real Necron packages with standard Pacman constraints (e.g. `necron-common>=0.3.0`).
   - Host virtual packages injected **in-game**: `java`, `minecraft`, `fabric-loader`, `ornithe-loader`, `fml`, `forge`, `neoforge`.
+  - Host virtual package injected **both in-game and in standalone Manager/CLI** when launched via the stub: `necron-stub-runtime` (version = running `necron-bootstrap-stub` version). Repository packages `necron-bootstrap-core` and `necron-keyring` may declare standard ALPM `DEPENDS` (e.g. `necron-stub-runtime>=0.1.5`) or `CONFLICTS` (e.g. `necron-stub-runtime<0.1.5` or `necron-stub-runtime=0.1.2`) to enforce a minimum supported stub version or deprecate/block broken stub versions. Both Core (signed `.db.sig`) and Stub (`catalog.json` pre-download check) enforce these rules as hard errors (`SecurityException`).
   - **Important caveat:** The standalone desktop Manager / CLI (`java -jar necron-bootstrap-stub.jar`) runs *outside* Minecraft and does **not** inject those MC host virtual packages. Avoid hard-depending on `minecraft>=...` or `fabric-loader>=...` unless you intend to block standalone GUI/CLI installs.
 
 ---
