@@ -10,11 +10,12 @@ This document is written for **AI coding agents and maintainers** integrating an
 | :--- | :--- |
 | Central Public Package Hub | `Necron-Dev/necron-repo` (`main` = tooling/workflows, `gh-pages` = static repo) |
 | Primary Public URL (HTTPS) | `https://repo.nec.moe` |
-| Domestic Mirror URL | `https://mirrors.pysio.online/necron` |
+| Primary China Mirror URL | `https://cn.repo.nec.moe` |
+| Secondary Mirror URL | `https://mirrors.pysio.online/necron` |
 | Fallback Origin URL | `https://necron-dev.github.io/necron-repo` |
 | Official Ed25519 Key Fingerprint | `C30D7333E56DEBDC75AB4149540B3FC52D556CBE` |
 | Official Public Key URL | `https://repo.nec.moe/necron-release.asc` |
-| All-in-One Client Stub (75 KiB) | `https://repo.nec.moe/stub/necron-bootstrap-stub.jar` |
+| All-in-One Client Stub (75 KiB) | `https://cn.repo.nec.moe/stub/necron-bootstrap-stub.jar` (upstream: `https://repo.nec.moe/stub/necron-bootstrap-stub.jar`) |
 | Supported Architectures (`arches.txt`) | `fml-1.8.9`, `ornithe-1.8.9`, `fabric-26.1.2`, `fabric-26.2`, `fabric-26.3`, `fabric-26.4.1` |
 | Reusable Dispatch Action | `Necron-Dev/necron-repo/.github/actions/trigger-publish@main` |
 | Active Pacman Channel | `necron-core` (enabled by default); `necron-extra`, `necron-testing` (optional) |
